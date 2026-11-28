@@ -1,0 +1,991 @@
+<!doctype html>
+<html lang="ja" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#09090b" />
+  <title>LLM Research Cockpit (Single File)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            zinc: {
+              950: '#09090b',
+              900: '#18181b',
+              800: '#27272a',
+            }
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body {
+      overscroll-behavior-y: none;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Hiragino Sans", "Noto Sans JP", sans-serif;
+    }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+  </style>
+</head>
+<body class="bg-zinc-950 text-zinc-100 antialiased selection:bg-indigo-500/30">
+  <div id="app"></div>
+
+  <script>
+    const STORAGE_KEY = 'llm_research_cockpit_v1';
+
+    const INITIAL_STATE = {
+      activeTab: 'home',
+      labSubTab: 'hypotheses',
+      curriculumFilter: 'all',
+      searchQuery: '',
+      expandedPhases: { ph_0: true, ph_1: true },
+      expandedNotes: {},
+      compareIds: [],
+      completingTaskId: null,
+      showCompareModal: false,
+      milestones: [
+        {
+          id: 'ms_1',
+          stageNumber: 1,
+          title: 'Stage 1：地図作りと操縦感覚の回復',
+          subtitle: 'Phase 0 - 1（基礎工事）',
+          goalSummary: '小さなニューラルネットの学習ループと挙動観察を迷わず回せる状態',
+          realityNote: '焦ってLLMに飛ばず、ここで「1条件ずつ変えて原因を切り分ける型」を作る。',
+          sortOrder: 1
+        },
+        {
+          id: 'ms_2',
+          stageNumber: 2,
+          title: 'Stage 2：現行LLMの構造と前提の解剖',
+          subtitle: 'Phase 2（敵を知る）',
+          goalSummary: 'トークナイザ・Attention・Transformer・自己回帰の仕組みと「何を前提にしているか」を言語化できる状態',
+          realityNote: '「なぜ今のLLMはこの形なのか」「どこに重さや不安定さがあるか」の急所を押さえる。',
+          sortOrder: 2
+        },
+        {
+          id: 'ms_3',
+          stageNumber: 3,
+          title: 'Stage 3：日本語100M LLMの自作と対話化',
+          subtitle: 'Phase 2.5（最初の試作機）',
+          goalSummary: '自作100M日本語モデルを訓練し、短い日本語対話の挙動と破綻パターンを実測した状態',
+          realityNote: 'データ前処理やVRAM詰まり、学習の発散は起きるもの。1つずつ潰して手触りを掴む。',
+          sortOrder: 3
+        },
+        {
+          id: 'ms_4',
+          stageNumber: 4,
+          title: 'Stage 4：効率化・安定化のトレードオフ実験',
+          subtitle: 'Phase 3（限られた計算資源の攻略）',
+          goalSummary: '学習・推論の効率化手法を1変数ずつ比較し、計算資源・速度・精度・安定性のトレードオフを測れる状態',
+          realityNote: '「速く・軽くすると何が犠牲になるか」を数値と出力で確かめるフェーズ。',
+          sortOrder: 4
+        },
+        {
+          id: 'ms_5',
+          stageNumber: 5,
+          title: 'Stage 5：独自アイデアのPoCと年単位の研究ループ',
+          subtitle: 'Phase 4（本丸・反復探究）',
+          goalSummary: '既存LLMの前提に異を唱える独自手法を実装し、比較・論文調査・改良を年単位で回す状態',
+          realityNote: 'ここからはチェックリストの消化ではなく、仮説と実験を何十周も回す本番の研究サイクル。',
+          sortOrder: 5
+        }
+      ],
+      phases: [
+        { id: 'ph_0', milestoneId: 'ms_1', code: 'Phase 0', title: '現在地の固定と開発・実験土台づくり', sortOrder: 1 },
+        { id: 'ph_1', milestoneId: 'ms_1', code: 'Phase 1', title: '最小ニューラルネットでの実装・実験感覚の回復', sortOrder: 2 },
+        { id: 'ph_2', milestoneId: 'ms_2', code: 'Phase 2', title: '現在LLMの仕組みと「前提」の解剖', sortOrder: 3 },
+        { id: 'ph_2_5', milestoneId: 'ms_3', code: 'Phase 2.5', title: '日本語100MパラメータLLMの自作・訓練', sortOrder: 4 },
+        { id: 'ph_3', milestoneId: 'ms_4', code: 'Phase 3', title: '効率化・安定化技術の比較実験', sortOrder: 5 },
+        { id: 'ph_4', milestoneId: 'ms_5', code: 'Phase 4', title: '独自アイデアの設計・実装・反復検証', sortOrder: 6 }
+      ],
+      modules: [
+        { id: 'mod_0_1', phaseId: 'ph_0', title: '0-1. 全体像とブラックボックスの仕分け', sortOrder: 1 },
+        { id: 'mod_0_2', phaseId: 'ph_0', title: '0-2. 学習・実験環境の整備', sortOrder: 2 },
+        { id: 'mod_1_1', phaseId: 'ph_1', title: '1-1. 基本学習ループの自力実装', sortOrder: 3 },
+        { id: 'mod_1_2', phaseId: 'ph_1', title: '1-2. 学習ダイナミクスの観察', sortOrder: 4 },
+        { id: 'mod_1_3', phaseId: 'ph_1', title: '1-3. 実験記録の型づくり', sortOrder: 5 },
+        { id: 'mod_2_1', phaseId: 'ph_2', title: '2-1. テキスト表現とトークナイザの前提', sortOrder: 6 },
+        { id: 'mod_2_2', phaseId: 'ph_2', title: '2-2. Self-AttentionとTransformerブロック', sortOrder: 7 },
+        { id: 'mod_2_3', phaseId: 'ph_2', title: '2-3. 学習・推論パイプラインの前提', sortOrder: 8 },
+        { id: 'mod_2_4', phaseId: 'ph_2', title: '2-4. 「異を唱える」ための前提リスト化', sortOrder: 9 },
+        { id: 'mod_25_1', phaseId: 'ph_2_5', title: '2.5-1. 日本語データとトークナイザの準備', sortOrder: 10 },
+        { id: 'mod_25_2', phaseId: 'ph_2_5', title: '2.5-2. 100Mモデルのアーキテクチャ実装', sortOrder: 11 },
+        { id: 'mod_25_3', phaseId: 'ph_2_5', title: '2.5-3. 事前学習の実行と安定化', sortOrder: 12 },
+        { id: 'mod_25_4', phaseId: 'ph_2_5', title: '2.5-4. 短い日本語会話への調整と挙動観察', sortOrder: 13 },
+        { id: 'mod_3_1', phaseId: 'ph_3', title: '3-1. 学習の安定化・効率化実験', sortOrder: 14 },
+        { id: 'mod_3_2', phaseId: 'ph_3', title: '3-2. 学習リソース節約の実験', sortOrder: 15 },
+        { id: 'mod_3_3', phaseId: 'ph_3', title: '3-3. 推論の高速化・軽量化実験', sortOrder: 16 },
+        { id: 'mod_4_1', phaseId: 'ph_4', title: '4-1. 仮説の定式化と最小設計', sortOrder: 17 },
+        { id: 'mod_4_2', phaseId: 'ph_4', title: '4-2. ベースラインとの対照実験', sortOrder: 18 },
+        { id: 'mod_4_3', phaseId: 'ph_4', title: '4-3. アブレーション・改良・論文接続ループ', sortOrder: 19 }
+      ],
+      tasks: [
+        { id: 't_01', moduleId: 'mod_0_1', title: 'LLMの「4つの箱（表現・学習・推論・実験）」を描き、各入出力を1行で言語化する', effort: 'light', status: 'doing', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 1 },
+        { id: 't_02', moduleId: 'mod_0_1', title: '過去の基礎知識（回帰・MLP・勾配降下法）が4つの箱のどこに対応するか紐づける', effort: 'light', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 2 },
+        { id: 't_03', moduleId: 'mod_0_1', title: '「今は中身を開けないブラックボックス項目リスト」を作り、不安の境界線を引く', effort: 'light', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 3 },
+        { id: 't_04', moduleId: 'mod_0_2', title: 'GPU・PyTorch・CUDAの認識とVRAM容量を確認するスクリプトを実行する', effort: 'light', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 4 },
+        { id: 't_05', moduleId: 'mod_0_2', title: '実験用ディレクトリ構成（data/, src/, checkpoints/, logs/）と命名規則を決める', effort: 'light', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 5 },
+        { id: 't_06', moduleId: 'mod_0_2', title: 'スマホ管理アプリでテスト記録とJSONバックアップ手順を確認する', effort: 'light', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 6 },
+        { id: 't_07', moduleId: 'mod_1_1', title: 'テンソル生成・形状変換・行列積・自動微分（backward）を最小コードで動かす', effort: 'light', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 7 },
+        { id: 't_08', moduleId: 'mod_1_1', title: '2層MLPを定義し、ダミーデータで順伝播（Forward）だけ通す', effort: 'light', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 8 },
+        { id: 't_09', moduleId: 'mod_1_1', title: '損失計算とオプティマイザを繋ぎ、1ステップの重み更新を確認する', effort: 'medium', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 9 },
+        { id: 't_10', moduleId: 'mod_1_1', title: '学習ループ（エポック・ミニバッチ）を完成させ、訓練損失と検証損失を分けて記録する', effort: 'medium', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 10 },
+        { id: 't_11', moduleId: 'mod_1_2', title: '学習率を複数パターン変えて実行し、発散と停滞の境界を観察する', effort: 'medium', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 11 },
+        { id: 't_12', moduleId: 'mod_1_2', title: '活性化関数（ReLU / GELU / SiLU等）を変えたときの勾配と収束の違いを比較する', effort: 'medium', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 12 },
+        { id: 't_13', moduleId: 'mod_1_2', title: 'バッチサイズを変えたときの学習速度・メモリ使用量・損失の揺れ方を比較する', effort: 'medium', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 13 },
+        { id: 't_14', moduleId: 'mod_1_3', title: 'ベースライン条件を1つ固定し、1変数だけ変えて比較する実験ログを登録する', effort: 'light', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 14 },
+        { id: 't_15', moduleId: 'mod_1_3', title: 'Phase 1総括として「ニューラルネット学習の前提と限界」を3行で言語化する', effort: 'light', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 15 },
+        { id: 't_16', moduleId: 'mod_2_1', title: '文字単位・単語単位・サブワード分割の違いをコードで比較する', effort: 'light', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 16 },
+        { id: 't_17', moduleId: 'mod_2_1', title: '日本語で語彙サイズがトークン長と埋め込み層パラメータ数に与える影響を確認する', effort: 'medium', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 17 },
+        { id: 't_18', moduleId: 'mod_2_1', title: '埋め込み層（IDからベクトルへの変換）の仕組みを最小コードで実装する', effort: 'light', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 18 },
+        { id: 't_19', moduleId: 'mod_2_1', title: '位置表現（学習可能位置埋め込み・RoPE等）の必要性を順序入れ替えで確認する', effort: 'medium', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 19 },
+        { id: 't_20', moduleId: 'mod_2_2', title: 'Query / Key / Value の内積から重み付き和までの計算を小サイズテンソルで検証する', effort: 'medium', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 20 },
+        { id: 't_21', moduleId: 'mod_2_2', title: 'Causal Mask（未来のトークンを見ないマスク）の仕組みと実装を確認する', effort: 'light', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 21 },
+        { id: 't_22', moduleId: 'mod_2_2', title: 'Multi-Head Attention の分割・結合のテンソル形状変化を実装して追う', effort: 'medium', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 22 },
+        { id: 't_23', moduleId: 'mod_2_2', title: '正規化と残差接続を入れた1層Transformerブロック単体を実装して動作確認する', effort: 'medium', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 23 },
+        { id: 't_24', moduleId: 'mod_2_2', title: '系列長Nを増やしたときの計算時間とメモリ増加（系列長二乗の重さ）を実測する', effort: 'medium', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 24 },
+        { id: 't_25', moduleId: 'mod_2_3', title: '次トークン予測（入力と正解ラベルの1トークンずらし構造）を実装する', effort: 'light', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 25 },
+        { id: 't_26', moduleId: 'mod_2_3', title: '事前学習（次トークン予測）とSFT（対話形式の微調整）のデータ構造の違いを整理する', effort: 'light', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 26 },
+        { id: 't_27', moduleId: 'mod_2_3', title: '自己回帰生成（Greedy / Temperature / Top-k・Top-p）の生成ループを実装する', effort: 'medium', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 27 },
+        { id: 't_28', moduleId: 'mod_2_4', title: '現行LLMの主な前提（トークン化・系列長二乗の重さ・次トークン予測・逐次生成等）を整理する', effort: 'medium', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 28 },
+        { id: 't_29', moduleId: 'mod_2_4', title: '最も違和感を持つ前提を選び、仮説ボードにアイデアカードを登録する', effort: 'light', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 29 },
+        { id: 't_30', moduleId: 'mod_25_1', title: '日本語テキストコーパス（小規模サンプル）を取得し、文字種・ノイズ・長さを確認する', effort: 'medium', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 30 },
+        { id: 't_31', moduleId: 'mod_25_1', title: 'テキストクリーニング（重複除去・整形・train/val分割）スクリプトを作成する', effort: 'heavy', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 31 },
+        { id: 't_32', moduleId: 'mod_25_1', title: '日本語トークナイザを学習・保存し、語彙サイズと圧縮率を確認する', effort: 'medium', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 32 },
+        { id: 't_33', moduleId: 'mod_25_1', title: 'コーパス全体を事前トークン化し、高速読み込み可能な形式で保存する', effort: 'medium', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 33 },
+        { id: 't_34', moduleId: 'mod_25_2', title: '約100Mパラメータになる層数・隠れ次元・ヘッド数・FFN・語彙数の配分を設計する', effort: 'light', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 34 },
+        { id: 't_35', moduleId: 'mod_25_2', title: 'デコーダオンリーTransformer（100Mモデル）全体をゼロから実装する', effort: 'heavy', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 35 },
+        { id: 't_36', moduleId: 'mod_25_2', title: 'ダミー入力で順伝播・逆伝播を通し、総パラメータ数とVRAM消費量を実測する', effort: 'medium', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 36 },
+        { id: 't_37', moduleId: 'mod_25_3', title: '混合精度と勾配蓄積を組み込み、VRAM上限に収まる学習スクリプトを完成させる', effort: 'heavy', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 37 },
+        { id: 't_38', moduleId: 'mod_25_3', title: '学習率スケジュール（ウォームアップ＋減衰）と勾配クリッピングを実装する', effort: 'medium', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 38 },
+        { id: 't_39', moduleId: 'mod_25_3', title: 'スモークテストでLoss低下と安定性を確認し、ベースライン実験を登録する', effort: 'medium', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 39 },
+        { id: 't_40', moduleId: 'mod_25_3', title: '本番の事前学習を実行し、チェックポイント保存と検証Loss推移を観察・記録する', effort: 'heavy', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 40 },
+        { id: 't_41', moduleId: 'mod_25_3', title: '事前学習済み100Mモデルに日本語の書き出しを与え、生成の癖と限界を観察する', effort: 'light', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 41 },
+        { id: 't_42', moduleId: 'mod_25_4', title: '短い日本語対話データ（質問と短い返答ペア）を用意し、ターン区切りを設計する', effort: 'medium', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 42 },
+        { id: 't_43', moduleId: 'mod_25_4', title: '返答部分のみに損失を計算するSFT学習スクリプトを実装する', effort: 'heavy', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 43 },
+        { id: 't_44', moduleId: 'mod_25_4', title: '100MモデルにSFTを実行し、短い日本語での会話応答テストを行う', effort: 'heavy', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 44 },
+        { id: 't_45', moduleId: 'mod_25_4', title: '100M日本語対話モデルの破綻パターン（反復・文脈忘れ・知識不足等）を分類・記録する', effort: 'medium', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 45 },
+        { id: 't_46', moduleId: 'mod_3_1', title: 'AdamW等のオプティマイザ設定変更による収束速度と安定性を比較実験する', effort: 'medium', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 46 },
+        { id: 't_47', moduleId: 'mod_3_1', title: '正規化位置（Pre/Post）および正規化手法（LayerNorm/RMSNorm等）を比較実験する', effort: 'medium', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 47 },
+        { id: 't_48', moduleId: 'mod_3_1', title: '活性化関数変更によるパラメータ効率とLoss到達点の比較実験を行う', effort: 'medium', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 48 },
+        { id: 't_49', moduleId: 'mod_3_1', title: '学習データ順序・カリキュラム変更による学習効率への影響を実験する', effort: 'heavy', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 49 },
+        { id: 't_50', moduleId: 'mod_3_2', title: 'Activation Checkpointingを有効化し、VRAM削減量と速度低下のトレードオフを計測する', effort: 'medium', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 50 },
+        { id: 't_51', moduleId: 'mod_3_2', title: 'LoRA等の軽量微調整を実装し、全パラメータ微調整とVRAM・速度・品質を比較する', effort: 'heavy', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 51 },
+        { id: 't_52', moduleId: 'mod_3_2', title: 'FP32 / FP16 / BF16 等の精度設定ごとの速度・VRAM・数値安定性を比較する', effort: 'medium', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 52 },
+        { id: 't_53', moduleId: 'mod_3_3', title: 'KVキャッシュを実装し、有無での生成速度（tokens/sec）とVRAM増加を実測する', effort: 'heavy', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 53 },
+        { id: 't_54', moduleId: 'mod_3_3', title: '推論時量子化（低ビット化）を適用し、サイズ・速度・日本語応答の劣化度を比較する', effort: 'heavy', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 54 },
+        { id: 't_55', moduleId: 'mod_3_3', title: 'Speculative Decoding等の高速生成工夫を試し、生成速度への影響を観察する', effort: 'heavy', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 55 },
+        { id: 't_56', moduleId: 'mod_3_3', title: 'Phase 3総括として「計算資源・速度・精度・安定性のトレードオフ知見」をまとめる', effort: 'medium', status: 'todo', cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 56 },
+        { id: 't_57', moduleId: 'mod_4_1', title: '【反復】仮説ボードからテーマを選び「変える前提・部品・期待効果・評価指標」を定義する', effort: 'medium', status: 'todo', isRepeatable: true, cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 57 },
+        { id: 't_58', moduleId: 'mod_4_1', title: '【反復】検証用モデルの差し替えモジュールと差分設計を作成する', effort: 'medium', status: 'todo', isRepeatable: true, cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 58 },
+        { id: 't_59', moduleId: 'mod_4_1', title: '【反復】データ・ステップ数・計算予算を揃えたベースライン対照群を定義する', effort: 'light', status: 'todo', isRepeatable: true, cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 59 },
+        { id: 't_60', moduleId: 'mod_4_2', title: '【反復】独自アイデアのPoCコードを実装し、形状・勾配・単体動作を検証する', effort: 'heavy', status: 'todo', isRepeatable: true, cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 60 },
+        { id: 't_61', moduleId: 'mod_4_2', title: '【反復】同一計算資源でベースラインと独自アイデアの訓練・推論ベンチマークを実行する', effort: 'heavy', status: 'todo', isRepeatable: true, cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 61 },
+        { id: 't_62', moduleId: 'mod_4_2', title: '【反復】Loss推移・VRAM・速度・日本語応答サンプルを実験ログに登録し比較分析する', effort: 'medium', status: 'todo', isRepeatable: true, cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 62 },
+        { id: 't_63', moduleId: 'mod_4_3', title: '【反復】要素を1つずつ抜くアブレーション実験を行い、本当に効いている要因を特定する', effort: 'heavy', status: 'todo', isRepeatable: true, cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 63 },
+        { id: 't_64', moduleId: 'mod_4_3', title: '【反復】関連論文を1〜2本読み、既存研究との共通点・自分の独自性を整理する', effort: 'heavy', status: 'todo', isRepeatable: true, cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 64 },
+        { id: 't_65', moduleId: 'mod_4_3', title: '【反復】実験結果に基づき改良版を設計し、次サイクルの仮説を更新する', effort: 'medium', status: 'todo', isRepeatable: true, cycleCount: 0, summary3Lines: '', assumptionsNote: '', ideaSeed: '', sortOrder: 65 }
+      ],
+      hypotheses: [
+        {
+          id: 'hyp_1',
+          title: '【サンプル】全トークン・全層で均一な計算量を使う必要はあるか？',
+          targetMechanism: 'すべてのトークン・層で同じ計算を走らせる標準的な前提',
+          proposedChange: '重要度や文脈に応じて計算量や層スキップを動的に変える仕組みを試す',
+          expectedEffect: '同じ計算予算でも実質的な効率や速度が改善するはず',
+          status: 'idea',
+          conclusionNote: '',
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        }
+      ],
+      experiments: [],
+      reviews: [],
+      activities: []
+    };
+
+    function loadState() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return structuredClone(INITIAL_STATE);
+        return { ...structuredClone(INITIAL_STATE), ...JSON.parse(raw) };
+      } catch {
+        return structuredClone(INITIAL_STATE);
+      }
+    }
+
+    let state = loadState();
+
+    function saveState() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      } catch (e) {
+        alert('保存容量の上限に達した可能性があります。JSON書き出しでバックアップしてください。');
+      }
+      render();
+    }
+
+    function recordTodayActivity() {
+      const today = new Date().toISOString().slice(0, 10);
+      const found = state.activities.find((a) => a.date === today);
+      if (found) {
+        found.count += 1;
+      } else {
+        state.activities.push({ id: 'act_' + today, date: today, count: 1 });
+      }
+    }
+
+    function esc(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    // アクション群
+    window.actions = {
+      setTab(tab) {
+        state.activeTab = tab;
+        saveState();
+      },
+      setLabSubTab(sub) {
+        state.labSubTab = sub;
+        saveState();
+      },
+      setFilter(f) {
+        state.curriculumFilter = f;
+        saveState();
+      },
+      setSearch(q) {
+        state.searchQuery = q;
+        render();
+      },
+      togglePhase(phaseId) {
+        state.expandedPhases[phaseId] = !state.expandedPhases[phaseId];
+        saveState();
+      },
+      toggleNote(taskId) {
+        state.expandedNotes[taskId] = !state.expandedNotes[taskId];
+        saveState();
+      },
+      setTaskStatus(taskId, status) {
+        const t = state.tasks.find((x) => x.id === taskId);
+        if (!t) return;
+        t.status = status;
+        if (status === 'doing') recordTodayActivity();
+        saveState();
+      },
+      openCompleteModal(taskId) {
+        state.completingTaskId = taskId;
+        saveState();
+      },
+      closeCompleteModal() {
+        state.completingTaskId = null;
+        saveState();
+      },
+      submitCompletion(e) {
+        e.preventDefault();
+        const t = state.tasks.find((x) => x.id === state.completingTaskId);
+        if (!t) return;
+        const form = e.target;
+        t.summary3Lines = form.summary3Lines.value.trim();
+        t.assumptionsNote = form.assumptionsNote.value.trim();
+        t.ideaSeed = form.ideaSeed.value.trim();
+        t.completedAt = new Date().toISOString();
+        if (t.isRepeatable) {
+          t.cycleCount = (t.cycleCount || 0) + 1;
+          t.status = 'doing';
+        } else {
+          t.status = 'done';
+        }
+        recordTodayActivity();
+        state.completingTaskId = null;
+        saveState();
+      },
+      addTask(e, moduleId) {
+        e.preventDefault();
+        const form = e.target;
+        const title = form.title.value.trim();
+        if (!title) return;
+        const maxOrder = state.tasks.reduce((m, x) => Math.max(m, x.sortOrder), 0);
+        state.tasks.push({
+          id: 't_custom_' + Date.now(),
+          moduleId,
+          title,
+          effort: form.effort.value,
+          status: 'todo',
+          isRepeatable: form.isRepeatable.checked,
+          cycleCount: 0,
+          summary3Lines: '',
+          assumptionsNote: '',
+          ideaSeed: '',
+          sortOrder: maxOrder + 1
+        });
+        saveState();
+      },
+      deleteTask(taskId) {
+        state.tasks = state.tasks.filter((x) => x.id !== taskId);
+        saveState();
+      },
+      addHypothesis(e) {
+        e.preventDefault();
+        const f = e.target;
+        const title = f.title.value.trim();
+        if (!title) return;
+        const now = new Date().toISOString();
+        state.hypotheses.unshift({
+          id: 'hyp_' + Date.now(),
+          title,
+          targetMechanism: f.targetMechanism.value.trim(),
+          proposedChange: f.proposedChange.value.trim(),
+          expectedEffect: f.expectedEffect.value.trim(),
+          status: 'idea',
+          conclusionNote: '',
+          createdAt: now,
+          updatedAt: now
+        });
+        recordTodayActivity();
+        saveState();
+      },
+      updateHypothesisStatus(id, status) {
+        const h = state.hypotheses.find((x) => x.id === id);
+        if (!h) return;
+        h.status = status;
+        h.updatedAt = new Date().toISOString();
+        saveState();
+      },
+      deleteHypothesis(id) {
+        state.hypotheses = state.hypotheses.filter((x) => x.id !== id);
+        saveState();
+      },
+      addExperiment(e) {
+        e.preventDefault();
+        const f = e.target;
+        const title = f.title.value.trim();
+        if (!title) return;
+        state.experiments.unshift({
+          id: 'exp_' + Date.now(),
+          title,
+          hypothesisId: f.hypothesisId.value || undefined,
+          changedFactor: f.changedFactor.value.trim(),
+          modelConfig: f.modelConfig.value.trim(),
+          trainingConfig: f.trainingConfig.value.trim(),
+          envNote: f.envNote.value.trim(),
+          metricsNote: f.metricsNote.value.trim(),
+          sampleOutput: f.sampleOutput.value.trim(),
+          verdict: f.verdict.value,
+          reflection: f.reflection.value.trim(),
+          createdAt: new Date().toISOString()
+        });
+        recordTodayActivity();
+        saveState();
+      },
+      deleteExperiment(id) {
+        state.experiments = state.experiments.filter((x) => x.id !== id);
+        state.compareIds = state.compareIds.filter((x) => x !== id);
+        saveState();
+      },
+      toggleCompare(id) {
+        if (state.compareIds.includes(id)) {
+          state.compareIds = state.compareIds.filter((x) => x !== id);
+        } else if (state.compareIds.length >= 2) {
+          state.compareIds = [state.compareIds[1], id];
+        } else {
+          state.compareIds.push(id);
+        }
+        saveState();
+      },
+      setCompareModal(open) {
+        state.showCompareModal = open;
+        saveState();
+      },
+      addReview(e) {
+        e.preventDefault();
+        const f = e.target;
+        state.reviews.unshift({
+          id: 'rev_' + Date.now(),
+          periodLabel: f.periodLabel.value.trim() || '定期振り返り',
+          whatWorked: f.whatWorked.value.trim(),
+          whatStalled: f.whatStalled.value.trim(),
+          nextFocus: f.nextFocus.value.trim(),
+          createdAt: new Date().toISOString()
+        });
+        saveState();
+      },
+      exportJson() {
+        const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'llm-research-backup-' + new Date().toISOString().slice(0, 10) + '.json';
+        a.click();
+        URL.revokeObjectURL(url);
+      },
+      importJson(file) {
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          try {
+            const parsed = JSON.parse(reader.result);
+            state = { ...structuredClone(INITIAL_STATE), ...parsed };
+            saveState();
+            alert('バックアップを復元しました。');
+          } catch {
+            alert('JSONファイルの読み込みに失敗しました。');
+          }
+        };
+        reader.readAsText(file);
+      }
+    };
+
+    function renderDashboard() {
+      const stageStats = state.milestones
+        .slice()
+        .sort((a, b) => a.sortOrder - b.sortOrder)
+        .map((ms) => {
+          const phIds = new Set(state.phases.filter((p) => p.milestoneId === ms.id).map((p) => p.id));
+          const modIds = new Set(state.modules.filter((m) => phIds.has(m.phaseId)).map((m) => m.id));
+          const msTasks = state.tasks.filter((t) => modIds.has(t.moduleId));
+          const doneCount = msTasks.filter((t) => t.status === 'done' || t.cycleCount > 0).length;
+          const totalCount = msTasks.length;
+          const percent = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0;
+          const isCompleted = totalCount > 0 && doneCount === totalCount && ms.stageNumber < 5;
+          return { milestone: ms, doneCount, totalCount, percent, isCompleted };
+        });
+
+      const active = stageStats.find((s) => !s.isCompleted) || stageStats[stageStats.length - 1];
+      const notesCount = state.tasks.filter(
+        (t) => t.summary3Lines || t.assumptionsNote || t.ideaSeed
+      ).length;
+      const totalCycles = state.tasks.reduce((acc, t) => acc + (t.cycleCount || 0), 0);
+
+      const doingTasks = state.tasks.filter((t) => t.status === 'doing');
+      const todoTasks = state.tasks
+        .filter((t) => t.status === 'todo')
+        .sort((a, b) => a.sortOrder - b.sortOrder);
+      const focusTasks = [...doingTasks, ...todoTasks].slice(0, 3);
+
+      const radius = 34;
+      const circ = 2 * Math.PI * radius;
+      const offset = active ? circ - (active.percent / 100) * circ : circ;
+
+      const last28 = Array.from({ length: 28 }, (_, i) => {
+        const d = new Date();
+        d.setDate(d.getDate() - (27 - i));
+        const ds = d.toISOString().slice(0, 10);
+        const act = state.activities.find((a) => a.date === ds);
+        return { date: ds, count: act ? act.count : 0 };
+      });
+
+      return `
+        <div class="space-y-5 pb-24">
+          <div class="flex items-center justify-between">
+            <div>
+              <p class="text-xs text-zinc-400">スマホ完結・オフライン保存対応</p>
+              <h1 class="text-lg font-bold text-zinc-100">現在地と成長トレイル</h1>
+            </div>
+            <div class="bg-zinc-900 border border-zinc-800 px-3 py-1.5 rounded-full text-xs font-semibold text-orange-300">
+              稼働 ${state.activities.length} 日
+            </div>
+          </div>
+
+          <div class="rounded-2xl bg-gradient-to-br from-indigo-950/70 via-zinc-900 to-zinc-900 border border-indigo-500/30 p-4">
+            <div class="flex items-center gap-4">
+              <div class="relative w-22 h-22 flex-shrink-0 flex items-center justify-center" style="width:88px;height:88px;">
+                <svg class="w-full h-full -rotate-90" viewBox="0 0 84 84">
+                  <circle cx="42" cy="42" r="${radius}" stroke="currentColor" stroke-width="7" fill="transparent" class="text-zinc-800" />
+                  <circle cx="42" cy="42" r="${radius}" stroke="currentColor" stroke-width="7" stroke-dasharray="${circ}" stroke-dashoffset="${offset}" stroke-linecap="round" fill="transparent" class="text-indigo-400" />
+                </svg>
+                <div class="absolute inset-0 flex flex-col items-center justify-center">
+                  <span class="text-base font-extrabold text-white">${active.percent}%</span>
+                  <span class="text-[10px] text-indigo-300">${active.doneCount}/${active.totalCount}</span>
+                </div>
+              </div>
+              <div class="flex-1 min-w-0">
+                <span class="inline-block text-[10px] font-semibold text-indigo-300 bg-indigo-500/15 px-2 py-0.5 rounded mb-1">
+                  現在の主戦場 ・ ${esc(active.milestone.subtitle)}
+                </span>
+                <h2 class="text-sm font-bold text-zinc-100 leading-snug mb-1">${esc(active.milestone.title)}</h2>
+                <p class="text-xs text-zinc-300 leading-relaxed">${esc(active.milestone.goalSummary)}</p>
+              </div>
+            </div>
+            <p class="mt-3 pt-3 border-t border-zinc-800/80 text-[11px] text-zinc-400 leading-relaxed">
+              ${esc(active.milestone.realityNote)}
+            </p>
+          </div>
+
+          <div>
+            <h3 class="text-xs font-semibold text-zinc-400 mb-2">積み上げた研究資産</h3>
+            <div class="grid grid-cols-2 gap-2.5">
+              <div class="rounded-xl bg-zinc-900 border border-zinc-800 p-3">
+                <div class="text-lg font-bold text-emerald-400">${notesCount}</div>
+                <div class="text-[11px] text-zinc-400">言語化した仕組み</div>
+              </div>
+              <div class="rounded-xl bg-zinc-900 border border-zinc-800 p-3">
+                <div class="text-lg font-bold text-indigo-400">${state.experiments.length}</div>
+                <div class="text-[11px] text-zinc-400">実施した実験ログ</div>
+              </div>
+              <div class="rounded-xl bg-zinc-900 border border-zinc-800 p-3">
+                <div class="text-lg font-bold text-amber-400">${state.hypotheses.length}</div>
+                <div class="text-[11px] text-zinc-400">異を唱える仮説</div>
+              </div>
+              <div class="rounded-xl bg-zinc-900 border border-zinc-800 p-3">
+                <div class="text-lg font-bold text-purple-400">${totalCycles} 周</div>
+                <div class="text-[11px] text-zinc-400">探究サイクル反復数</div>
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <div class="flex items-center justify-between mb-2">
+              <h3 class="text-xs font-semibold text-zinc-400">今日のフォーカス</h3>
+              <button onclick="actions.setTab('curriculum')" class="text-xs text-indigo-400">全一覧へ →</button>
+            </div>
+            <div class="space-y-2.5">
+              ${focusTasks.map((t) => {
+                const isDoing = t.status === 'doing';
+                const effortLabel = t.effort === 'light' ? '軽め' : t.effort === 'medium' ? '標準' : '重め・実験';
+                return `
+                  <div class="rounded-xl p-3.5 border ${isDoing ? 'bg-zinc-900 border-indigo-500/50' : 'bg-zinc-900/70 border-zinc-800'}">
+                    <div class="flex items-center gap-1.5 mb-2">
+                      <span class="text-[10px] font-bold px-2 py-0.5 rounded ${isDoing ? 'bg-indigo-500/20 text-indigo-300' : 'bg-zinc-800 text-zinc-400'}">
+                        ${isDoing ? '進行中' : '次の候補'}
+                      </span>
+                      <span class="text-[10px] px-2 py-0.5 rounded bg-zinc-800/80 text-zinc-400">負荷: ${effortLabel}</span>
+                    </div>
+                    <p class="text-sm font-medium text-zinc-100 leading-snug mb-3">${esc(t.title)}</p>
+                    <div class="flex gap-2">
+                      ${!isDoing ? `<button onclick="actions.setTaskStatus('${t.id}', 'doing')" class="flex-1 py-2 rounded-lg bg-zinc-800 text-xs font-medium text-zinc-200">着手中にする</button>` : ''}
+                      <button onclick="actions.openCompleteModal('${t.id}')" class="flex-1 py-2 rounded-lg bg-emerald-600 text-xs font-semibold text-white">完了＆言語化</button>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+
+          <div class="rounded-2xl bg-zinc-900 border border-zinc-800 p-4 space-y-3">
+            <h3 class="text-xs font-semibold text-zinc-400">5段階マイルストーン・トレイル</h3>
+            ${stageStats.map((st) => {
+              const width = st.milestone.stageNumber === 5 ? Math.min(100, totalCycles * 10) : st.percent;
+              return `
+                <div>
+                  <div class="flex justify-between text-xs mb-1">
+                    <span class="font-semibold ${st.isCompleted ? 'text-emerald-300' : 'text-zinc-200'}">${esc(st.milestone.title)}</span>
+                    <span class="font-mono text-zinc-400">${st.milestone.stageNumber === 5 ? totalCycles + '周' : st.percent + '%'}</span>
+                  </div>
+                  <div class="w-full h-1.5 bg-zinc-950 rounded-full overflow-hidden">
+                    <div class="h-full rounded-full ${st.isCompleted ? 'bg-emerald-500' : 'bg-indigo-500'}" style="width:${width}%"></div>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+
+          <div class="rounded-2xl bg-zinc-900 border border-zinc-800 p-4">
+            <div class="flex justify-between items-center mb-2">
+              <span class="text-xs font-semibold text-zinc-300">直近28日の稼働ログ</span>
+              <span class="text-[10px] text-zinc-500">1マス＝1日</span>
+            </div>
+            <div class="grid gap-1.5" style="grid-template-columns: repeat(14, minmax(0, 1fr));">
+              ${last28.map((d) => {
+                let cls = 'bg-zinc-950 border border-zinc-800/80';
+                if (d.count === 1) cls = 'bg-emerald-900 border border-emerald-700/60';
+                if (d.count === 2) cls = 'bg-emerald-600';
+                if (d.count >= 3) cls = 'bg-emerald-400';
+                return `<div title="${d.date}: ${d.count}件" class="aspect-square rounded-sm ${cls}"></div>`;
+              }).join('')}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderCurriculum() {
+      const filters = [
+        { k: 'all', l: 'すべて' },
+        { k: 'doing', l: '進行中' },
+        { k: 'todo', l: '未着手' },
+        { k: 'deferred', l: '保留' },
+        { k: 'done', l: '完了済み' }
+      ];
+
+      return `
+        <div class="space-y-4 pb-24">
+          <div>
+            <h1 class="text-lg font-bold text-zinc-100">カリキュラム一覧</h1>
+            <p class="text-xs text-zinc-400">1セッション単位の作業・定着メモ・追加管理</p>
+          </div>
+
+          <div class="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
+            ${filters.map((f) => `
+              <button onclick="actions.setFilter('${f.k}')" class="px-3 py-1.5 rounded-full text-xs font-medium whitespace-nowrap ${state.curriculumFilter === f.k ? 'bg-indigo-600 text-white' : 'bg-zinc-900 text-zinc-400 border border-zinc-800'}">${f.l}</button>
+            `).join('')}
+          </div>
+
+          <div class="space-y-3">
+            ${state.phases.slice().sort((a, b) => a.sortOrder - b.sortOrder).map((ph) => {
+              const mods = state.modules.filter((m) => m.phaseId === ph.id).sort((a, b) => a.sortOrder - b.sortOrder);
+              const phTasks = state.tasks.filter((t) => mods.some((m) => m.id === t.moduleId));
+              const visTasks = state.curriculumFilter === 'all' ? phTasks : phTasks.filter((t) => t.status === state.curriculumFilter);
+              if (state.curriculumFilter !== 'all' && visTasks.length === 0) return '';
+              const doneCnt = phTasks.filter((t) => t.status === 'done' || t.cycleCount > 0).length;
+              const open = !!state.expandedPhases[ph.id];
+
+              return `
+                <div class="rounded-2xl bg-zinc-900 border border-zinc-800 overflow-hidden">
+                  <button onclick="actions.togglePhase('${ph.id}')" class="w-full p-4 flex items-center justify-between text-left">
+                    <div>
+                      <span class="text-xs font-bold text-indigo-400">${esc(ph.code)}</span>
+                      <span class="text-[11px] font-mono text-zinc-400 ml-2">(${doneCnt}/${phTasks.length})</span>
+                      <h2 class="text-sm font-bold text-zinc-100 mt-0.5">${esc(ph.title)}</h2>
+                    </div>
+                    <span class="text-zinc-400 text-sm">${open ? '▼' : '▶'}</span>
+                  </button>
+                  ${open ? `
+                    <div class="px-3 pb-4 space-y-4 border-t border-zinc-800/80 pt-3">
+                      ${mods.map((m) => {
+                        const mTasks = state.tasks
+                          .filter((t) => t.moduleId === m.id)
+                          .filter((t) => state.curriculumFilter === 'all' || t.status === state.curriculumFilter)
+                          .sort((a, b) => a.sortOrder - b.sortOrder);
+                        if (state.curriculumFilter !== 'all' && mTasks.length === 0) return '';
+
+                        return `
+                          <div class="space-y-2">
+                            <div class="text-xs font-semibold text-zinc-300 px-1">${esc(m.title)}</div>
+                            ${mTasks.map((t) => {
+                              const hasNote = !!(t.summary3Lines || t.assumptionsNote || t.ideaSeed);
+                              const noteOpen = !!state.expandedNotes[t.id];
+                              const stBadge = t.status === 'done'
+                                ? '<span class="text-[10px] font-semibold px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300">完了</span>'
+                                : t.status === 'doing'
+                                ? '<span class="text-[10px] font-semibold px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300">進行中</span>'
+                                : t.status === 'deferred'
+                                ? '<span class="text-[10px] font-medium px-2 py-0.5 rounded bg-amber-500/15 text-amber-300">保留</span>'
+                                : '<span class="text-[10px] font-medium px-2 py-0.5 rounded bg-zinc-800 text-zinc-400">未着手</span>';
+
+                              return `
+                                <div class="rounded-xl bg-zinc-950 border border-zinc-800/90 p-3 space-y-2">
+                                  <div class="flex items-center justify-between gap-2 flex-wrap">
+                                    <div class="flex items-center gap-1.5 flex-wrap">
+                                      ${stBadge}
+                                      <span class="text-[10px] px-1.5 py-0.5 rounded bg-zinc-900 text-zinc-400 border border-zinc-800">${t.effort === 'light' ? '軽め' : t.effort === 'medium' ? '標準' : '重め'}</span>
+                                      ${t.isRepeatable ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-300">${t.cycleCount}周目</span>` : ''}
+                                    </div>
+                                    <div class="flex items-center gap-2">
+                                      ${hasNote ? `<button onclick="actions.toggleNote('${t.id}')" class="text-[11px] text-emerald-400">メモ</button>` : ''}
+                                      <button onclick="actions.deleteTask('${t.id}')" class="text-[11px] text-zinc-600 hover:text-rose-400">削除</button>
+                                    </div>
+                                  </div>
+                                  <p class="text-xs text-zinc-100 leading-relaxed">${esc(t.title)}</p>
+                                  ${noteOpen && hasNote ? `
+                                    <div class="rounded-lg bg-zinc-900 border border-zinc-800 p-2.5 text-[11px] space-y-1">
+                                      ${t.summary3Lines ? `<div><span class="text-indigo-300 font-semibold">要点: </span><span class="text-zinc-300">${esc(t.summary3Lines)}</span></div>` : ''}
+                                      ${t.assumptionsNote ? `<div><span class="text-amber-300 font-semibold">前提: </span><span class="text-zinc-300">${esc(t.assumptionsNote)}</span></div>` : ''}
+                                      ${t.ideaSeed ? `<div><span class="text-emerald-300 font-semibold">仮説種: </span><span class="text-zinc-300">${esc(t.ideaSeed)}</span></div>` : ''}
+                                    </div>
+                                  ` : ''}
+                                  <div class="flex items-center gap-1.5 pt-1">
+                                    ${t.status !== 'doing' ? `<button onclick="actions.setTaskStatus('${t.id}', 'doing')" class="px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 text-[11px] text-zinc-300">進行中へ</button>` : ''}
+                                    ${t.status !== 'deferred' && t.status !== 'done' ? `<button onclick="actions.setTaskStatus('${t.id}', 'deferred')" class="px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 text-[11px] text-zinc-400">保留</button>` : ''}
+                                    <button onclick="actions.openCompleteModal('${t.id}')" class="ml-auto px-3 py-1 rounded-lg bg-emerald-600/20 border border-emerald-500/40 text-[11px] font-semibold text-emerald-300">${t.isRepeatable ? '周回完了' : '完了＆メモ'}</button>
+                                  </div>
+                                </div>
+                              `;
+                            }).join('')}
+                            <form onsubmit="actions.addTask(event, '${m.id}')" class="flex gap-1.5 pt-1">
+                              <input name="title" type="text" placeholder="このモジュールにタスク追加..." class="flex-1 rounded-lg bg-zinc-950 border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-100" />
+                              <select name="effort" class="rounded-lg bg-zinc-950 border border-zinc-800 px-2 text-[11px] text-zinc-300">
+                                <option value="light">軽</option>
+                                <option value="medium" selected>中</option>
+                                <option value="heavy">重</option>
+                              </select>
+                              <label class="flex items-center gap-1 text-[10px] text-zinc-400 px-1">
+                                <input type="checkbox" name="isRepeatable" ${ph.id === 'ph_4' ? 'checked' : ''} />周回
+                              </label>
+                              <button type="submit" class="px-3 py-1.5 rounded-lg bg-indigo-600 text-xs font-semibold text-white">+</button>
+                            </form>
+                          </div>
+                        `;
+                      }).join('')}
+                    </div>
+                  ` : ''}
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderLab() {
+      const verdictMap = {
+        improved: ['改善・有効', 'bg-emerald-500/15 text-emerald-300'],
+        tradeoff: ['トレードオフ', 'bg-amber-500/15 text-amber-300'],
+        no_effect: ['変化なし', 'bg-zinc-800 text-zinc-300'],
+        unstable: ['不安定・発散', 'bg-rose-500/15 text-rose-300'],
+        pending: ['検証中', 'bg-indigo-500/15 text-indigo-300']
+      };
+
+      const selected = state.experiments.filter((e) => state.compareIds.includes(e.id));
+
+      return `
+        <div class="space-y-4 pb-24">
+          <div>
+            <h1 class="text-lg font-bold text-zinc-100">仮説＆実験ラボ</h1>
+            <p class="text-xs text-zinc-400">既存LLMへの違和感と実験ログの手動管理</p>
+          </div>
+
+          <div class="grid grid-cols-2 gap-2 p-1 rounded-xl bg-zinc-900 border border-zinc-800">
+            <button onclick="actions.setLabSubTab('hypotheses')" class="py-2 rounded-lg text-xs font-semibold ${state.labSubTab === 'hypotheses' ? 'bg-indigo-600 text-white' : 'text-zinc-400'}">
+              仮説ボード (${state.hypotheses.length})
+            </button>
+            <button onclick="actions.setLabSubTab('experiments')" class="py-2 rounded-lg text-xs font-semibold ${state.labSubTab === 'experiments' ? 'bg-indigo-600 text-white' : 'text-zinc-400'}">
+              実験ログ (${state.experiments.length})
+            </button>
+          </div>
+
+          ${state.labSubTab === 'hypotheses' ? `
+            <form onsubmit="actions.addHypothesis(event)" class="rounded-2xl bg-zinc-900 border border-zinc-800 p-4 space-y-2.5">
+              <div class="text-xs font-bold text-indigo-300">新しい「異を唱える」仮説を追加</div>
+              <input name="title" type="text" required placeholder="仮説タイトル" class="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-100" />
+              <input name="targetMechanism" type="text" placeholder="疑問の対象（現行LLMのどの前提か）" class="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-100" />
+              <input name="proposedChange" type="text" placeholder="どう変えたいか（代替アイデア）" class="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-100" />
+              <input name="expectedEffect" type="text" placeholder="期待する効果（計算資源・速度・賢さ等）" class="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-100" />
+              <button type="submit" class="w-full py-2 rounded-xl bg-indigo-600 text-xs font-semibold text-white">仮説を保存</button>
+            </form>
+
+            <div class="space-y-3">
+              ${state.hypotheses.map((h) => `
+                <div class="rounded-2xl bg-zinc-900 border border-zinc-800 p-4 space-y-2">
+                  <div class="flex justify-between items-start gap-2">
+                    <h3 class="text-sm font-bold text-zinc-100">${esc(h.title)}</h3>
+                    <button onclick="actions.deleteHypothesis('${h.id}')" class="text-[11px] text-zinc-600 hover:text-rose-400">削除</button>
+                  </div>
+                  ${h.targetMechanism ? `<p class="text-xs"><span class="text-amber-400 font-semibold">対象: </span><span class="text-zinc-300">${esc(h.targetMechanism)}</span></p>` : ''}
+                  ${h.proposedChange ? `<p class="text-xs"><span class="text-indigo-400 font-semibold">変更案: </span><span class="text-zinc-300">${esc(h.proposedChange)}</span></p>` : ''}
+                  ${h.expectedEffect ? `<p class="text-xs"><span class="text-emerald-400 font-semibold">狙い: </span><span class="text-zinc-300">${esc(h.expectedEffect)}</span></p>` : ''}
+                  <div class="pt-1">
+                    <select onchange="actions.updateHypothesisStatus('${h.id}', this.value)" class="rounded-lg bg-zinc-950 border border-zinc-800 px-2.5 py-1 text-xs text-zinc-200">
+                      <option value="idea" ${h.status === 'idea' ? 'selected' : ''}>着想メモ</option>
+                      <option value="designing" ${h.status === 'designing' ? 'selected' : ''}>検証設計中</option>
+                      <option value="testing" ${h.status === 'testing' ? 'selected' : ''}>PoC実験中</option>
+                      <option value="evaluated" ${h.status === 'evaluated' ? 'selected' : ''}>検証済み</option>
+                    </select>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          ` : `
+            ${state.compareIds.length === 2 ? `
+              <button onclick="actions.setCompareModal(true)" class="w-full py-2.5 rounded-xl bg-emerald-600 text-xs font-bold text-white">選択した2件の実験を比較表示</button>
+            ` : ''}
+
+            <form onsubmit="actions.addExperiment(event)" class="rounded-2xl bg-zinc-900 border border-zinc-800 p-4 space-y-2.5">
+              <div class="text-xs font-bold text-indigo-300">実験ログを手動記録</div>
+              <input name="title" type="text" required placeholder="実験名（例：Exp-01 100Mベースライン）" class="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-100" />
+              <input name="changedFactor" type="text" placeholder="ベースラインから変えた1要素（差分）" class="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-100" />
+              <div class="grid grid-cols-2 gap-2">
+                <input name="modelConfig" type="text" value="100M / 日本語" placeholder="モデル構成" class="rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-100" />
+                <input name="trainingConfig" type="text" value="BF16 / AdamW" placeholder="学習・推論設定" class="rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-100" />
+              </div>
+              <input name="envNote" type="text" value="RTX 4070 Ti SUPER 16GB" placeholder="実行環境" class="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-100" />
+              <textarea name="metricsNote" rows="2" placeholder="数値（Loss, VRAM, 速度, 時間など）" class="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-100"></textarea>
+              <textarea name="sampleOutput" rows="2" placeholder="短い日本語会話の入出力サンプル" class="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-100"></textarea>
+              <select name="verdict" class="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-200">
+                <option value="pending">判定: 検証中</option>
+                <option value="improved">判定: 改善・有効</option>
+                <option value="tradeoff">判定: トレードオフあり</option>
+                <option value="no_effect">判定: 変化なし</option>
+                <option value="unstable">判定: 不安定・発散</option>
+              </select>
+              <textarea name="reflection" rows="2" placeholder="考察・次のアクション" class="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-100"></textarea>
+              <button type="submit" class="w-full py-2 rounded-xl bg-indigo-600 text-xs font-semibold text-white">実験を保存</button>
+            </form>
+
+            <div class="space-y-3">
+              ${state.experiments.map((ex) => {
+                const [vText, vCls] = verdictMap[ex.verdict] || verdictMap.pending;
+                const isSel = state.compareIds.includes(ex.id);
+                return `
+                  <div class="rounded-2xl bg-zinc-900 border ${isSel ? 'border-emerald-500' : 'border-zinc-800'} p-4 space-y-2">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="text-[10px] font-semibold px-2 py-0.5 rounded ${vCls}">${vText}</span>
+                      <div class="flex items-center gap-2">
+                        <button onclick="actions.toggleCompare('${ex.id}')" class="px-2 py-0.5 rounded text-[10px] border ${isSel ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300' : 'bg-zinc-950 border-zinc-800 text-zinc-400'}">${isSel ? '選択中' : '比較選択'}</button>
+                        <button onclick="actions.deleteExperiment('${ex.id}')" class="text-[11px] text-zinc-600 hover:text-rose-400">削除</button>
+                      </div>
+                    </div>
+                    <h3 class="text-sm font-bold text-zinc-100">${esc(ex.title)}</h3>
+                    ${ex.changedFactor ? `<p class="text-xs text-indigo-300">差分: ${esc(ex.changedFactor)}</p>` : ''}
+                    <p class="text-[11px] text-zinc-400">${esc(ex.modelConfig)} / ${esc(ex.trainingConfig)}</p>
+                    ${ex.metricsNote ? `<div class="rounded-lg bg-zinc-950 border border-zinc-800 p-2 text-xs text-emerald-300 whitespace-pre-wrap">${esc(ex.metricsNote)}</div>` : ''}
+                    ${ex.sampleOutput ? `<div class="rounded-lg bg-zinc-950 border border-zinc-800 p-2 text-[11px] text-zinc-300 whitespace-pre-wrap">${esc(ex.sampleOutput)}</div>` : ''}
+                    ${ex.reflection ? `<p class="text-xs text-zinc-300">${esc(ex.reflection)}</p>` : ''}
+                  </div>
+                `;
+              }).join('')}
+            </div>
+
+            ${state.showCompareModal && selected.length === 2 ? `
+              <div class="fixed inset-0 z-50 bg-black/85 p-4 overflow-y-auto flex items-center justify-center">
+                <div class="w-full max-w-2xl rounded-2xl bg-zinc-900 border border-zinc-800 p-4 space-y-3">
+                  <div class="flex justify-between items-center">
+                    <h3 class="text-sm font-bold text-zinc-100">実験比較ビュー</h3>
+                    <button onclick="actions.setCompareModal(false)" class="px-3 py-1 rounded-lg bg-zinc-800 text-xs">閉じる</button>
+                  </div>
+                  <div class="grid grid-cols-2 gap-2.5 text-xs">
+                    ${selected.map((ex) => `
+                      <div class="rounded-xl bg-zinc-950 border border-zinc-800 p-3 space-y-2">
+                        <div class="font-bold text-indigo-300">${esc(ex.title)}</div>
+                        <div><span class="text-zinc-500 block">差分:</span>${esc(ex.changedFactor || '-')}</div>
+                        <div><span class="text-zinc-500 block">数値:</span><span class="text-emerald-300 whitespace-pre-wrap">${esc(ex.metricsNote || '-')}</span></div>
+                        <div><span class="text-zinc-500 block">応答例:</span><span class="whitespace-pre-wrap">${esc(ex.sampleOutput || '-')}</span></div>
+                        <div><span class="text-zinc-500 block">考察:</span>${esc(ex.reflection || '-')}</div>
+                      </div>
+                    `).join('')}
+                  </div>
+                </div>
+              </div>
+            ` : ''}
+          `}
+        </div>
+      `;
+    }
+
+    function renderReview() {
+      const q = (state.searchQuery || '').trim().toLowerCase();
+      const mTasks = q ? state.tasks.filter((t) => (t.title + t.summary3Lines + t.assumptionsNote + t.ideaSeed).toLowerCase().includes(q)) : [];
+      const mHyps = q ? state.hypotheses.filter((h) => (h.title + h.targetMechanism + h.proposedChange).toLowerCase().includes(q)) : [];
+      const mExps = q ? state.experiments.filter((e) => (e.title + e.changedFactor + e.reflection).toLowerCase().includes(q)) : [];
+
+      return `
+        <div class="space-y-5 pb-24">
+          <div>
+            <h1 class="text-lg font-bold text-zinc-100">振り返り・検索・保存</h1>
+            <p class="text-xs text-zinc-400">長期記録の検索、レビュー、JSONバックアップ</p>
+          </div>
+
+          <input type="text" value="${esc(state.searchQuery)}" oninput="actions.setSearch(this.value)" placeholder="過去のメモ・仮説・実験を検索..." class="w-full rounded-xl bg-zinc-900 border border-zinc-800 px-3.5 py-2.5 text-xs text-zinc-100" />
+
+          ${q ? `
+            <div class="rounded-2xl bg-zinc-900 border border-zinc-800 p-4 space-y-2 text-xs">
+              <div class="font-semibold text-zinc-300">検索結果: タスク ${mTasks.length} / 仮説 ${mHyps.length} / 実験 ${mExps.length}</div>
+              ${mTasks.map((t) => `<div class="p-2 rounded bg-zinc-950">${esc(t.title)}</div>`).join('')}
+              ${mHyps.map((h) => `<div class="p-2 rounded bg-zinc-950 text-amber-300">[仮説] ${esc(h.title)}</div>`).join('')}
+              ${mExps.map((e) => `<div class="p-2 rounded bg-zinc-950 text-indigo-300">[実験] ${esc(e.title)}</div>`).join('')}
+            </div>
+          ` : ''}
+
+          <form onsubmit="actions.addReview(event)" class="rounded-2xl bg-zinc-900 border border-zinc-800 p-4 space-y-2.5">
+            <div class="text-xs font-bold text-indigo-300">定期・年次レビューを記録</div>
+            <input name="periodLabel" type="text" value="2026年 振り返り" class="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-100" />
+            <textarea name="whatWorked" rows="2" placeholder="うまくいった進め方・腹落ちした点" class="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-100"></textarea>
+            <textarea name="whatStalled" rows="2" placeholder="詰まった点・非効率だった点" class="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-100"></textarea>
+            <textarea name="nextFocus" rows="2" placeholder="次の期間で集中すること" class="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-100"></textarea>
+            <button type="submit" class="w-full py-2 rounded-xl bg-indigo-600 text-xs font-semibold text-white">レビュー保存</button>
+          </form>
+
+          <div class="space-y-2.5">
+            ${state.reviews.map((r) => `
+              <div class="rounded-2xl bg-zinc-900 border border-zinc-800 p-4 space-y-1.5 text-xs">
+                <div class="font-bold text-indigo-300">${esc(r.periodLabel)}</div>
+                ${r.whatWorked ? `<div><span class="text-emerald-400">前進: </span>${esc(r.whatWorked)}</div>` : ''}
+                ${r.whatStalled ? `<div><span class="text-amber-400">詰まり: </span>${esc(r.whatStalled)}</div>` : ''}
+                ${r.nextFocus ? `<div><span class="text-indigo-400">次期焦点: </span>${esc(r.nextFocus)}</div>` : ''}
+              </div>
+            `).join('')}
+          </div>
+
+          <div class="rounded-2xl bg-zinc-900 border border-zinc-800 p-4 space-y-2.5">
+            <div class="text-xs font-bold text-zinc-200">JSONバックアップ・復元</div>
+            <p class="text-[11px] text-zinc-400">ブラウザデータ消去や機種変更に備えて、全データをJSONで保存・復元できます。</p>
+            <div class="flex gap-2">
+              <button onclick="actions.exportJson()" class="flex-1 py-2.5 rounded-xl bg-zinc-800 text-xs font-semibold text-emerald-300">JSON書き出し</button>
+              <label class="flex-1 py-2.5 rounded-xl bg-zinc-800 text-xs font-semibold text-indigo-300 text-center cursor-pointer">
+                JSON復元
+                <input type="file" accept=".json" class="hidden" onchange="actions.importJson(this.files[0])" />
+              </label>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderCompleteModal() {
+      if (!state.completingTaskId) return '';
+      const t = state.tasks.find((x) => x.id === state.completingTaskId);
+      if (!t) return '';
+
+      return `
+        <div class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div class="w-full max-w-lg rounded-t-2xl sm:rounded-2xl bg-zinc-900 border border-zinc-800 p-5 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div class="flex justify-between items-start gap-2">
+              <div>
+                <span class="text-[10px] font-semibold px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300">定着チェックゲート</span>
+                <h3 class="text-sm font-bold text-zinc-100 mt-1">${esc(t.title)}</h3>
+              </div>
+              <button onclick="actions.closeCompleteModal()" class="text-zinc-400 text-sm px-2">✕</button>
+            </div>
+            <form onsubmit="actions.submitCompletion(event)" class="space-y-3">
+              <div>
+                <label class="block text-xs font-semibold text-indigo-300 mb-1">1. 仕組みの要約（3行以内）</label>
+                <textarea name="summary3Lines" rows="3" placeholder="要するに何をして、どう動くか？" class="w-full rounded-xl bg-zinc-950 border border-zinc-800 p-2.5 text-xs text-zinc-100">${esc(t.summary3Lines)}</textarea>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-amber-300 mb-1">2. 前提・制約・重さ</label>
+                <textarea name="assumptionsNote" rows="2" placeholder="何を当たり前にしているか？どこで計算・メモリを食うか？" class="w-full rounded-xl bg-zinc-950 border border-zinc-800 p-2.5 text-xs text-zinc-100">${esc(t.assumptionsNote)}</textarea>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-emerald-300 mb-1">3. 違和感・仮説の種</label>
+                <textarea name="ideaSeed" rows="2" placeholder="「ここ変えた方がいいのでは？」" class="w-full rounded-xl bg-zinc-950 border border-zinc-800 p-2.5 text-xs text-zinc-100">${esc(t.ideaSeed)}</textarea>
+              </div>
+              <div class="flex gap-2 pt-1">
+                <button type="button" onclick="actions.closeCompleteModal()" class="flex-1 py-2.5 rounded-xl bg-zinc-800 text-xs text-zinc-300">キャンセル</button>
+                <button type="submit" class="flex-1 py-2.5 rounded-xl bg-emerald-600 text-xs font-bold text-white">${t.isRepeatable ? '周回完了 (+1周)' : '記録して完了'}</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      `;
+    }
+
+    function render() {
+      const bodyHtml =
+        state.activeTab === 'home' ? renderDashboard()
+        : state.activeTab === 'curriculum' ? renderCurriculum()
+        : state.activeTab === 'lab' ? renderLab()
+        : renderReview();
+
+      const navItems = [
+        { id: 'home', label: '現在地' },
+        { id: 'curriculum', label: 'カリキュラム' },
+        { id: 'lab', label: '仮説・実験' },
+        { id: 'review', label: '振り返り' }
+      ];
+
+      document.getElementById('app').innerHTML = `
+        <div class="min-h-screen bg-zinc-950 text-zinc-100">
+          <main class="max-w-lg mx-auto px-4 pt-5">${bodyHtml}</main>
+          <nav class="fixed bottom-0 inset-x-0 z-40 bg-zinc-950/95 border-t border-zinc-800">
+            <div class="max-w-lg mx-auto grid grid-cols-4 h-14">
+              ${navItems.map((n) => `
+                <button onclick="actions.setTab('${n.id}')" class="flex items-center justify-center text-xs font-semibold ${state.activeTab === n.id ? 'text-indigo-400 border-t-2 border-indigo-400' : 'text-zinc-500'}">${n.label}</button>
+              `).join('')}
+            </div>
+          </nav>
+          ${renderCompleteModal()}
+        </div>
+      `;
+    }
+
+    render();
+  </script>
+</body>
+</html>
